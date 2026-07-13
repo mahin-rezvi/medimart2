@@ -1,6 +1,7 @@
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import { cookies } from "next/headers";
+import { currentUser } from "@clerk/nextjs/server";
 import { query } from "./db";
 
 const JWT_SECRET = process.env.JWT_SECRET || "default_secret";
@@ -21,6 +22,24 @@ export async function comparePassword(password: string, hash: string) {
   return bcrypt.compare(password, hash);
 }
 
+export function isClerkConfigured() {
+  return Boolean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY && process.env.CLERK_SECRET_KEY);
+}
+
+function getConfiguredAdminEmails() {
+  return [process.env.ADMIN_EMAILS, process.env.ADMIN_EMAIL]
+    .filter(Boolean)
+    .flatMap((value) => String(value).split(","))
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function normalizeRole(role: unknown): AuthUser["role"] {
+  if (role === "super_admin") return "super_admin";
+  if (role === "admin") return "admin";
+  return "customer";
+}
+
 export function signToken(user: AuthUser) {
   return jwt.sign(
     {
@@ -35,6 +54,38 @@ export function signToken(user: AuthUser) {
 }
 
 export async function getCurrentUser(): Promise<AuthUser | null> {
+  if (isClerkConfigured()) {
+    const user = await currentUser();
+
+    if (!user) {
+      return null;
+    }
+
+    const email =
+      user.primaryEmailAddress?.emailAddress ??
+      user.emailAddresses.find((address) => address.emailAddress)?.emailAddress ??
+      "";
+    const normalizedEmail = email.toLowerCase();
+    const configuredAdminEmails = getConfiguredAdminEmails();
+    const metadataRole = normalizeRole(
+      user.publicMetadata.role ?? user.privateMetadata.role ?? user.publicMetadata.adminRole
+    );
+    const role =
+      metadataRole !== "customer"
+        ? metadataRole
+        : configuredAdminEmails.includes(normalizedEmail)
+          ? "super_admin"
+          : "customer";
+
+    return {
+      id: user.id,
+      name: user.fullName ?? user.username ?? email,
+      email,
+      role,
+      email_verified: user.primaryEmailAddress?.verification?.status === "verified",
+    };
+  }
+
   try {
     const cookieStore = await cookies();
     const token = cookieStore.get("auth_token")?.value;

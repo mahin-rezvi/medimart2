@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import LayoutShell from "@/components/layout-shell";
+import ClerkProviderWrapper from "@/components/clerk-provider-wrapper";
 import { getSiteSettings } from "@/lib/store";
 import "./globals.css";
 
@@ -33,7 +34,9 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <body className="min-h-full bg-slate-50 text-slate-950">
-        <LayoutShell settingsPromise={settingsPromise}>{children}</LayoutShell>
+        <ClerkProviderWrapper publishableKey={process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY}>
+          <LayoutShell settingsPromise={settingsPromise}>{children}</LayoutShell>
+        </ClerkProviderWrapper>
       </body>
     </html>
   );

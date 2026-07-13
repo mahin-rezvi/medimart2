@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { getCurrentUser, isAdminUser, isSuperAdmin } from "@/lib/auth";
+import AuthControls from "@/components/auth-controls";
+import { getCurrentUser, isAdminUser, isClerkConfigured, isSuperAdmin } from "@/lib/auth";
 import type { SiteSettings } from "@/lib/store";
 
 const navLinks = [
@@ -28,9 +29,17 @@ export default async function LayoutShell({
 }) {
   const [user, settings] = await Promise.all([getCurrentUser(), settingsPromise]);
   const canUseAdmin = isAdminUser(user);
+  const clerkEnabled = isClerkConfigured();
+  const themeStyle = {
+    "--store-page": settings.theme.page,
+    "--store-surface": settings.theme.surface,
+    "--store-text": settings.theme.text,
+    "--store-accent": settings.theme.accent,
+    "--store-muted": settings.theme.muted,
+  } as React.CSSProperties;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-950">
+    <div className="min-h-screen text-slate-950" style={themeStyle}>
       <header className="sticky top-0 z-50 border-b border-slate-200 bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4 lg:px-8">
           <Link href="/" className="text-xl font-semibold tracking-wide text-slate-950">
@@ -54,7 +63,7 @@ export default async function LayoutShell({
             ) : null}
           </nav>
           <div className="flex items-center gap-3 text-sm">
-            {user ? (
+            {user && !clerkEnabled ? (
               <div className="flex items-center gap-2">
                 <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-emerald-700">
                   {user.name}
@@ -68,7 +77,9 @@ export default async function LayoutShell({
                   </button>
                 </form>
               </div>
-            ) : null}
+            ) : (
+              <AuthControls enabled={clerkEnabled} />
+            )}
           </div>
         </div>
       </header>

@@ -14,7 +14,7 @@ export async function placeOrder(formData: FormData) {
   const shippingEmail = String(formData.get("shippingEmail") || "").trim();
   const shippingAddress = String(formData.get("shippingAddress") || "").trim();
   const shippingMethod = String(formData.get("shippingMethod") || "inside_dhaka");
-  
+  const shippingPhone = String(formData.get("shippingPhone") || "").trim();
   if (!shippingName || !shippingEmail || !shippingAddress) {
     throw new Error("Please complete the shipping details");
   }
@@ -35,6 +35,7 @@ export async function placeOrder(formData: FormData) {
     shippingEmail,
     shippingAddress,
     shippingCost,
+    shippingPhone,
     paymentMethod: "COD", // Hardcoded based on UI selection for now
   });
 

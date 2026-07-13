@@ -1,65 +1,65 @@
-import { redirect } from "next/navigation";
-import { createBanner, getActiveBanners } from "@/lib/store";
-import { getCurrentUser } from "@/lib/auth";
+"use client";
 
-async function saveBanner(formData: FormData) {
-  "use server";
+import { useState } from "react";
+import { Plus, Trash2, Edit, ToggleLeft, ToggleRight } from "lucide-react";
+import { toast } from "sonner";
 
-  const user = await getCurrentUser();
-  if (!user || user.role !== "admin") {
-    redirect("/admin");
-  }
+const BANNERS = [
+  { id: "1", title: "Flash Sale Today!", subtitle: "Up to 50% OFF", link: "/flash-sale", order: 1, isActive: true },
+  { id: "2", title: "New Electronics", subtitle: "Explore the latest gadgets", link: "/category/electronics", order: 2, isActive: true },
+  { id: "3", title: "Health Week", subtitle: "Medicines and supplements on sale", link: "/category/health", order: 3, isActive: false },
+];
 
-  await createBanner({
-    title: String(formData.get("title") || "").trim(),
-    description: String(formData.get("description") || "").trim(),
-    imageUrl: String(formData.get("imageUrl") || "").trim(),
-    link: String(formData.get("link") || "/products").trim(),
-    productSlug: String(formData.get("productSlug") || "").trim() || undefined,
-    active: Boolean(formData.get("active")),
-  });
+export default function AdminBannersPage() {
+  const [banners, setBanners] = useState(BANNERS);
 
-  redirect("/admin/banners");
-}
+  const toggleBanner = (id: string) => {
+    setBanners((prev) => prev.map((b) => b.id === id ? { ...b, isActive: !b.isActive } : b));
+    toast.success("Banner updated");
+  };
 
-export default async function AdminBannersPage() {
-  const user = await getCurrentUser();
-  if (!user || user.role !== "admin") {
-    return <p className="rounded-3xl border border-white/10 bg-slate-900/70 p-8">Admin access required.</p>;
-  }
-
-  const banners = await getActiveBanners();
+  const deleteBanner = (id: string) => {
+    setBanners((prev) => prev.filter((b) => b.id !== id));
+    toast.success("Banner deleted");
+  };
 
   return (
-    <div className="grid gap-8 lg:grid-cols-[0.9fr_1.1fr]">
-      <form action={saveBanner} className="space-y-4 rounded-3xl border border-white/10 bg-slate-900/70 p-6">
-        <h1 className="text-2xl font-semibold">Create banner</h1>
-        <input name="title" placeholder="Banner title" className="w-full rounded-xl border border-white/10 bg-slate-950 px-4 py-3" />
-        <textarea name="description" rows={3} placeholder="Short description" className="w-full rounded-xl border border-white/10 bg-slate-950 px-4 py-3" />
-        <input name="imageUrl" placeholder="Image URL" className="w-full rounded-xl border border-white/10 bg-slate-950 px-4 py-3" />
-        <input name="link" placeholder="Link target" defaultValue="/products" className="w-full rounded-xl border border-white/10 bg-slate-950 px-4 py-3" />
-        <input name="productSlug" placeholder="Related product slug" className="w-full rounded-xl border border-white/10 bg-slate-950 px-4 py-3" />
-        <label className="flex items-center gap-2 text-sm text-slate-400">
-          <input type="checkbox" name="active" defaultChecked className="h-4 w-4" />
-          Active banner
-        </label>
-        <button className="w-full rounded-full bg-emerald-500 px-4 py-3 font-semibold text-slate-950">Save banner</button>
-      </form>
-
-      <div className="rounded-3xl border border-white/10 bg-slate-900/70 p-6">
-        <h2 className="text-xl font-semibold">Live banners</h2>
-        <div className="mt-4 space-y-4">
-          {banners.map((banner) => (
-            <div key={banner.id} className="overflow-hidden rounded-2xl border border-white/10 bg-slate-950/70">
-              <img src={banner.image_url} alt={banner.title} className="h-36 w-full object-cover" />
-              <div className="p-4">
-                <h3 className="font-semibold">{banner.title}</h3>
-                <p className="mt-2 text-sm text-slate-400">{banner.description}</p>
-                <p className="mt-3 text-sm text-emerald-400">Link: {banner.link}</p>
-              </div>
-            </div>
-          ))}
+    <div className="space-y-5">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="font-display text-2xl font-bold">Banner Management</h1>
+          <p className="text-muted-foreground text-sm">Manage homepage hero banners and sliders</p>
         </div>
+        <button className="btn-primary flex items-center gap-2 h-10 px-4 text-sm">
+          <Plus className="w-4 h-4" /> Add Banner
+        </button>
+      </div>
+
+      <div className="grid gap-4">
+        {banners.map((banner) => (
+          <div key={banner.id} className="bg-card border border-border rounded-2xl p-5 flex items-center gap-4">
+            <div className="w-14 h-14 bg-gradient-to-br from-brand-500 to-brand-700 rounded-xl flex items-center justify-center text-white font-bold text-lg">
+              {banner.order}
+            </div>
+            <div className="flex-1">
+              <h3 className="font-semibold">{banner.title}</h3>
+              <p className="text-sm text-muted-foreground">{banner.subtitle}</p>
+              <p className="text-xs text-brand-600 mt-1">{banner.link}</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button onClick={() => toggleBanner(banner.id)} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${banner.isActive ? "bg-green-100 text-green-700" : "bg-muted text-muted-foreground"}`}>
+                {banner.isActive ? <ToggleRight className="w-4 h-4" /> : <ToggleLeft className="w-4 h-4" />}
+                {banner.isActive ? "Active" : "Inactive"}
+              </button>
+              <button className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-brand-50 hover:text-brand-600 transition-colors">
+                <Edit className="w-3.5 h-3.5" />
+              </button>
+              <button onClick={() => deleteBanner(banner.id)} className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-red-50 hover:text-red-600 transition-colors">
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );

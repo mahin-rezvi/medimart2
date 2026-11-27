@@ -2,6 +2,8 @@ import Link from "next/link";
 import Image from "next/image";
 import { getProducts, getSiteSettings } from "@/lib/store";
 
+export const dynamic = "force-dynamic";
+
 export default async function ProductsPage() {
   const [products, settings] = await Promise.all([getProducts(), getSiteSettings()]);
 

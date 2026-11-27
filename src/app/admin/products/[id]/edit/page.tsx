@@ -4,8 +4,6 @@ import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, Save, Loader2, X, Plus, Upload } from "lucide-react";
 import { toast } from "sonner";
-import { doc, getDoc } from "firebase/firestore";
-import { db } from "@/lib/firebase";
 import { useRef } from "react";
 
 const DEFAULT_CATEGORIES = ["Electronics", "Computers", "Fashion", "Home & Living", "Health & Beauty", "Grocery", "Sports", "Baby", "Kitchen", "Books", "Pharmacy", "Others"];
@@ -31,24 +29,36 @@ export default function EditProductPage() {
   useEffect(() => {
     async function load() {
       try {
-        if (!db) { toast.error("Firestore not configured"); router.push("/admin/products"); return; }
-        const firestore = db;
-        const snap = await getDoc(doc(firestore, "products", id));
-        if (!snap.exists()) { toast.error("Product not found"); router.push("/admin/products"); return; }
-        const d = snap.data();
+        const res = await fetch(`/api/admin/products?id=${id}`);
+        if (!res.ok) {
+          toast.error("Product not found");
+          router.push("/admin/products");
+          return;
+        }
+
+        const product = await res.json();
+        if (!product) {
+          toast.error("Product not found");
+          router.push("/admin/products");
+          return;
+        }
+
         setForm({
-          name: d.name ?? "", sku: d.sku ?? "", price: String(d.price ?? ""),
-          discountPrice: String(d.discountPrice ?? ""), stock: String(d.stock ?? ""),
-          category: d.category ?? "", brand: d.brand ?? "",
-          description: d.description ?? "", shortDesc: d.shortDesc ?? "",
-          isActive: d.isActive ?? true, isFeatured: d.isFeatured ?? false,
-          isFlashSale: d.isFlashSale ?? false,
-          tags: Array.isArray(d.tags) ? d.tags.join(", ") : (d.tags ?? ""),
+          name: product.name ?? "", sku: product.sku ?? "", price: String(product.price ?? ""),
+          discountPrice: String(product.discountPrice ?? ""), stock: String(product.stock ?? ""),
+          category: product.category ?? "", brand: product.brand ?? "",
+          description: product.description ?? "", shortDesc: product.shortDesc ?? "",
+          isActive: product.isActive ?? true, isFeatured: product.isFeatured ?? false,
+          isFlashSale: product.isFlashSale ?? false,
+          tags: Array.isArray(product.tags) ? product.tags.join(", ") : (product.tags ?? ""),
         });
-        if (d.images) setImages((d.images as string[]).map((url) => ({ url })));
-        if (d.specs) setSpecRows(Object.entries(d.specs).map(([key, value]) => ({ key, value: String(value) })));
-      } catch { toast.error("Failed to load product"); }
-      finally { setFetching(false); }
+        if (Array.isArray(product.images)) setImages(product.images.map((url: string) => ({ url })));
+        if (product.specs) setSpecRows(Object.entries(product.specs).map(([key, value]) => ({ key, value: String(value) })));
+      } catch {
+        toast.error("Failed to load product");
+      } finally {
+        setFetching(false);
+      }
     }
     if (id) load();
   }, [id, router]);

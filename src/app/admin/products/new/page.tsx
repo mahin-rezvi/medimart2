@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Upload, X, Plus, ArrowLeft, Save, Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -23,19 +23,6 @@ export default function AddProductPage() {
     category: "", brand: "", description: "", shortDesc: "",
     isActive: true, isFeatured: false, isFlashSale: false, tags: "",
   });
-
-  // Fetch categories from Firestore
-  useEffect(() => {
-    fetch("/api/products?limit=1")
-      .then(() => fetch("/api/admin/export?type=categories"))
-      .then((r) => r.json())
-      .then((data) => {
-        if (Array.isArray(data) && data.length > 0) {
-          setCategories(data.map((c: { name: string }) => c.name));
-        }
-      })
-      .catch(() => {}); // fallback to defaults
-  }, []);
 
   const update = (k: string, v: string | boolean) => setForm((p) => ({ ...p, [k]: v }));
 
@@ -60,7 +47,7 @@ export default function AddProductPage() {
     setUploadProgress(0);
 
     try {
-      // 1. Upload images to Firebase Storage
+      // 1. Upload images if needed
       const uploadedUrls: string[] = [];
       for (let i = 0; i < images.length; i++) {
         const img = images[i];
@@ -76,7 +63,7 @@ export default function AddProductPage() {
         setUploadProgress(Math.round(((i + 1) / images.length) * 60));
       }
 
-      // 2. Save product to Firestore
+      // 2. Save product through the admin API
       const specs = Object.fromEntries(specRows.filter((r) => r.key && r.value).map((r) => [r.key, r.value]));
       const res = await fetch("/api/admin/products", {
         method: "POST",
@@ -116,7 +103,7 @@ export default function AddProductPage() {
         </button>
         <div>
           <h1 className="font-display text-2xl font-bold">Add New Product</h1>
-          <p className="text-muted-foreground text-sm">Fill in the details — images upload to Firebase Storage</p>
+          <p className="text-muted-foreground text-sm">Fill in the details and save the product through the admin API.</p>
         </div>
       </div>
 
@@ -151,7 +138,7 @@ export default function AddProductPage() {
             >
               <Upload className="w-8 h-8 text-muted-foreground mx-auto mb-2" />
               <p className="text-sm font-medium">Drag & drop or <span className="text-brand-600">browse</span></p>
-              <p className="text-xs text-muted-foreground mt-1">PNG, JPG, WEBP. Max 8 images. Uploads to Firebase Storage.</p>
+              <p className="text-xs text-muted-foreground mt-1">PNG, JPG, WEBP. Max 8 images.</p>
               <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => handleImages(e.target.files)} />
             </div>
             {images.length > 0 && (

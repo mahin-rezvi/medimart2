@@ -24,7 +24,7 @@ export default function BannerCarousel({ banners }: { banners: Banner[] }) {
       <div className="mb-4 flex items-center justify-between px-2">
         <div>
           <h2 className="text-xl font-semibold text-slate-950">Featured banners</h2>
-          <p className="text-sm text-slate-500">Live campaigns from Neon</p>
+          <p className="text-sm text-slate-500">Live campaigns from the storefront</p>
         </div>
         <div className="flex items-center gap-2">
           <button

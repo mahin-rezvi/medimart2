@@ -1,31 +1,34 @@
-import { Pool } from "@neondatabase/serverless";
+import { Pool } from "pg";
 
-const connectionString = process.env.DATABASE_URL;
+let pool: Pool | null = null;
 
-let pool: Pool | undefined;
-
-export function getPool() {
-  if (!connectionString) return undefined;
+export function getDbClient() {
   if (!pool) {
-    pool = new Pool({ connectionString });
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) {
+      throw new Error("DATABASE_URL is not set");
+    }
+
+    pool = new Pool({
+      connectionString,
+      ssl: { rejectUnauthorized: false },
+    });
   }
+
   return pool;
 }
 
-export async function query(text: string, params: unknown[] = []) {
-  if (!connectionString) {
-    throw new Error("DATABASE_URL is not set.");
-  }
+export async function query<T = Record<string, unknown>>(text: string, params: unknown[] = []) {
+  const client = getDbClient();
+  const result = await client.query(text, params);
+  return result.rows as T[];
+}
 
-  const p = getPool();
-  if (!p) throw new Error("Could not create database pool.");
+export async function queryOne<T = Record<string, unknown>>(text: string, params: unknown[] = []) {
+  const rows = await query<T>(text, params);
+  return rows[0] ?? null;
+}
 
-  try {
-    return await p.query(text, params);
-  } catch (error: any) {
-    if (error.code !== '23505') {
-      console.error("Database query failed:", error);
-    }
-    throw error;
-  }
+export async function queryMany<T = Record<string, unknown>>(text: string, params: unknown[] = []) {
+  return query<T>(text, params);
 }

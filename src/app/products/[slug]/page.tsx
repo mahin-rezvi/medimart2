@@ -4,6 +4,8 @@ import { redirect } from "next/navigation";
 import { getProductBySlug, getSiteSettings } from "@/lib/store";
 import { getCartState, saveCart } from "@/lib/cart";
 
+export const dynamic = "force-dynamic";
+
 async function addToCart(formData: FormData) {
   "use server";
 

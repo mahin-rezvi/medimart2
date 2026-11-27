@@ -1,10 +1,5 @@
-import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
-import { cookies } from "next/headers";
 import { currentUser } from "@clerk/nextjs/server";
-import { query } from "./db";
-
-const JWT_SECRET = process.env.JWT_SECRET || "default_secret";
 
 export type AuthUser = {
   id: string;
@@ -40,71 +35,40 @@ function normalizeRole(role: unknown): AuthUser["role"] {
   return "customer";
 }
 
-export function signToken(user: AuthUser) {
-  return jwt.sign(
-    {
-      sub: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-    },
-    JWT_SECRET,
-    { expiresIn: "7d" }
-  );
-}
-
 export async function getCurrentUser(): Promise<AuthUser | null> {
-  if (isClerkConfigured()) {
-    const user = await currentUser();
-
-    if (!user) {
-      return null;
-    }
-
-    const email =
-      user.primaryEmailAddress?.emailAddress ??
-      user.emailAddresses.find((address) => address.emailAddress)?.emailAddress ??
-      "";
-    const normalizedEmail = email.toLowerCase();
-    const configuredAdminEmails = getConfiguredAdminEmails();
-    const metadataRole = normalizeRole(
-      user.publicMetadata.role ?? user.privateMetadata.role ?? user.publicMetadata.adminRole
-    );
-    const role =
-      metadataRole !== "customer"
-        ? metadataRole
-        : configuredAdminEmails.includes(normalizedEmail)
-          ? "super_admin"
-          : "customer";
-
-    return {
-      id: user.id,
-      name: user.fullName ?? user.username ?? email,
-      email,
-      role,
-      email_verified: user.primaryEmailAddress?.verification?.status === "verified",
-    };
-  }
-
-  try {
-    const cookieStore = await cookies();
-    const token = cookieStore.get("auth_token")?.value;
-
-    if (!token) return null;
-
-    const decoded = jwt.verify(token, JWT_SECRET) as any;
-    
-    const result = await query(
-      "SELECT id, name, email, role, email_verified FROM users WHERE id = $1 AND role IN ('admin', 'super_admin')",
-      [decoded.sub]
-    );
-
-    if (result.rowCount === 0) return null;
-
-    return result.rows[0] as AuthUser;
-  } catch (error) {
+  if (!isClerkConfigured()) {
     return null;
   }
+
+  const user = await currentUser();
+
+  if (!user) {
+    return null;
+  }
+
+  const email =
+    user.primaryEmailAddress?.emailAddress ??
+    user.emailAddresses.find((address) => address.emailAddress)?.emailAddress ??
+    "";
+  const normalizedEmail = email.toLowerCase();
+  const configuredAdminEmails = getConfiguredAdminEmails();
+  const metadataRole = normalizeRole(
+    user.publicMetadata.role ?? user.privateMetadata.role ?? user.publicMetadata.adminRole
+  );
+  const role =
+    metadataRole !== "customer"
+      ? metadataRole
+      : configuredAdminEmails.includes(normalizedEmail)
+        ? "super_admin"
+        : "customer";
+
+  return {
+    id: user.id,
+    name: user.fullName ?? user.username ?? email,
+    email,
+    role,
+    email_verified: user.primaryEmailAddress?.verification?.status === "verified",
+  };
 }
 
 export function isAdminUser(user: AuthUser | null) {

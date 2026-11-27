@@ -3,19 +3,22 @@ import Image from "next/image";
 import BannerCarousel from "@/components/banner-carousel";
 import { getActiveBanners, getProducts, getSiteSettings } from "@/lib/store";
 
+export const dynamic = "force-dynamic";
+
 export default async function Home() {
   const [products, banners, settings] = await Promise.all([
     getProducts(),
     getActiveBanners(),
     getSiteSettings(),
   ]);
-  const featured = products.filter((product) => product.featured).slice(0, 3);
+  const featuredProducts = products.filter((product) => product.featured);
+  const visibleProducts = featuredProducts.length > 0 ? featuredProducts : products.slice(0, 3);
 
   return (
     <div className="space-y-10">
       <section className="card overflow-hidden rounded-3xl bg-gradient-to-br from-white via-emerald-50 to-cyan-50 p-8 lg:p-12">
         <div className="max-w-2xl space-y-6">
-          <p className="text-sm uppercase tracking-[0.35em] text-emerald-700">Neon-powered storefront</p>
+          <p className="text-sm uppercase tracking-[0.35em] text-emerald-700">Clerk-powered storefront</p>
           <h1 className="text-4xl font-semibold leading-tight text-slate-950 sm:text-5xl">
             {settings.store.name}
           </h1>
@@ -36,7 +39,7 @@ export default async function Home() {
           <Link href="/products" className="text-sm font-semibold text-emerald-700">View all</Link>
         </div>
         <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
-          {featured.map((product) => (
+          {visibleProducts.map((product) => (
             <div key={product.id} className="card overflow-hidden rounded-3xl">
               <div className="relative h-48 w-full">
                 <Image

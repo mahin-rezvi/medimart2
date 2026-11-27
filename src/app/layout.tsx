@@ -17,7 +17,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Anikka Shop",
-  description: "Modern e-commerce storefront with Neon Postgres, auth, cart, checkout, and admin tools.",
+  description: "Modern e-commerce storefront with Clerk auth, cart, checkout, and admin tools.",
 };
 
 export default function RootLayout({

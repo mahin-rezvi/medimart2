@@ -1,5 +1,5 @@
 import { comparePassword, hashPassword } from "./auth";
-import { query } from "./db";
+import { getDbClient, query, queryOne, queryMany } from "./db";
 
 const CACHE_TTL_MS = 60_000;
 
@@ -11,90 +11,20 @@ type CacheEntry<T> = {
 const cache = new Map<string, CacheEntry<unknown>>();
 let schemaReady: Promise<void> | null = null;
 
-const initialProducts = [
-  {
-    slug: "wireless-headphones",
-    name: "Wireless Headphones",
-    category: "Audio",
-    description: "Immersive sound with 40 hours of battery life.",
-    price: 129.99,
-    image:
-      "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=800&q=80",
-    featured: true,
-    stock: 8,
-    in_stock: true,
-  },
-  {
-    slug: "smart-watch",
-    name: "Smart Watch",
-    category: "Wearables",
-    description: "Track health, sleep, and workouts in style.",
-    price: 199.99,
-    image:
-      "https://images.unsplash.com/photo-1546868871-7041f2a55e12?auto=format&fit=crop&w=800&q=80",
-    featured: true,
-    stock: 12,
-    in_stock: true,
-  },
-  {
-    slug: "laptop-stand",
-    name: "Ergo Laptop Stand",
-    category: "Desk Setup",
-    description: "Adjustable aluminum stand for better posture.",
-    price: 89.5,
-    image:
-      "https://images.unsplash.com/photo-1517336714731-489689fd1ca8?auto=format&fit=crop&w=800&q=80",
-    featured: false,
-    stock: 15,
-    in_stock: true,
-  },
-  {
-    slug: "travel-bag",
-    name: "Travel Carry-On",
-    category: "Lifestyle",
-    description: "Lightweight carry-on with smart compartments.",
-    price: 159,
-    image:
-      "https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=800&q=80",
-    featured: false,
-    stock: 6,
-    in_stock: true,
-  },
-] as const;
+const initialProducts: Product[] = [];
 
-const initialBanners = [
-  {
-    title: "Flash Sale Weekend",
-    description: "Save on premium gadgets and lifestyle essentials.",
-    image_url:
-      "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=1200&q=80",
-    link: "/products",
-    product_slug: "wireless-headphones",
-    active: true,
-  },
-  {
-    title: "New Smart Gear",
-    description: "Discover our latest wearable tech and smart accessories.",
-    image_url:
-      "https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1200&q=80",
-    link: "/products/smart-watch",
-    product_slug: "smart-watch",
-    active: true,
-  },
-] as const;
+const initialBanners: Banner[] = [];
 
-const initialCategories = [
-  { name: "Audio", slug: "audio", description: "Headphones, speakers, and listening gear." },
-  { name: "Wearables", slug: "wearables", description: "Smart watches and everyday tech." },
-  { name: "Desk Setup", slug: "desk-setup", description: "Workstation essentials." },
-  { name: "Lifestyle", slug: "lifestyle", description: "Travel and daily carry products." },
-] as const;
+const initialCategories: Category[] = [];
+
+const initialCoupons: Coupon[] = [];
+const initialOrders: StoreOrder[] = [];
 
 const defaultSettings = {
   store: {
     name: "Anikka Shop",
     tagline: "Premium products with fast checkout and real-time order tracking.",
-    footerNote: "Powered by Neon Postgres.",
+    footerNote: "Powered by Clerk authentication.",
     currency: "USD",
     currencySymbol: "$",
   },
@@ -114,7 +44,7 @@ const defaultSettings = {
   },
   home: {
     heroEnabled: true,
-    heroEyebrow: "Neon-powered storefront",
+    heroEyebrow: "Clerk-powered storefront",
     heroTitle: "Anikka Shop",
     heroSubtitle: "Premium products with fast checkout and real-time order tracking.",
     heroCtaLabel: "Browse products",
@@ -135,22 +65,50 @@ const defaultSettings = {
   },
 };
 
+function clone<T>(value: T): T {
+  return structuredClone(value);
+}
+
+function createId(prefix: string) {
+  return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function normalizeEmail(email: string) {
+  return email.trim().toLowerCase();
+}
+
+export function normalizeSlug(input: string) {
+  return input
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/(^-|-$)/g, "");
+}
+
 export type Product = {
   id: string;
   slug: string;
   name: string;
   category: string;
   description: string;
+  shortDesc?: string;
   price: number | string;
+  discountPrice?: number | string | null;
   image: string;
   images: string[];
   featured: boolean;
+  isActive?: boolean;
+  isFeatured?: boolean;
+  isFlashSale?: boolean;
   stock: number;
   in_stock: boolean;
   sku: string | null;
   details: Record<string, string>;
   comments_enabled: boolean;
   reviews_enabled: boolean;
+  brand?: string;
+  tags?: string[];
+  specs?: Record<string, string>;
   created_at?: string;
 };
 
@@ -248,20 +206,18 @@ export type AdminDashboardData = {
   categoryReach: Array<{ category: string; products: number }>;
 };
 
-function normalizeEmail(email: string) {
-  return email.trim().toLowerCase();
-}
-
-export function normalizeSlug(input: string) {
-  return input
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)/g, "");
-}
+const state = {
+  products: clone(initialProducts),
+  banners: clone(initialBanners),
+  categories: clone(initialCategories),
+  coupons: clone(initialCoupons),
+  orders: clone(initialOrders),
+  users: [] as AdminUser[],
+  siteSettings: clone(defaultSettings),
+};
 
 export function getDefaultSiteSettings(): SiteSettings {
-  return structuredClone(defaultSettings);
+  return clone(defaultSettings);
 }
 
 async function cached<T>(key: string, loader: () => Promise<T>, ttl = CACHE_TTL_MS): Promise<T> {
@@ -292,289 +248,140 @@ export function invalidateStoreCache(prefix?: string) {
 
 export async function ensureStoreSchema() {
   if (!schemaReady) {
-    schemaReady = setupStoreSchema().catch((error) => {
-      schemaReady = null;
-      throw error;
-    });
+    schemaReady = (async () => {
+      const client = await getDbClient();
+      await client.query(`
+        CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+        CREATE TABLE IF NOT EXISTS products (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          slug TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          category TEXT NOT NULL,
+          description TEXT NOT NULL,
+          short_desc TEXT,
+          price NUMERIC(10,2) NOT NULL,
+          discount_price NUMERIC(10,2),
+          image TEXT NOT NULL,
+          images JSONB NOT NULL DEFAULT '[]'::jsonb,
+          featured BOOLEAN NOT NULL DEFAULT FALSE,
+          is_active BOOLEAN NOT NULL DEFAULT TRUE,
+          is_featured BOOLEAN NOT NULL DEFAULT FALSE,
+          is_flash_sale BOOLEAN NOT NULL DEFAULT FALSE,
+          stock INTEGER NOT NULL DEFAULT 0,
+          in_stock BOOLEAN NOT NULL DEFAULT TRUE,
+          sku TEXT,
+          details JSONB NOT NULL DEFAULT '{}'::jsonb,
+          comments_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+          reviews_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+          brand TEXT,
+          tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+          specs JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_at TIMESTAMP DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS banners (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          title TEXT NOT NULL,
+          description TEXT NOT NULL,
+          image_url TEXT NOT NULL,
+          link TEXT NOT NULL DEFAULT '/products',
+          product_slug TEXT,
+          active BOOLEAN NOT NULL DEFAULT TRUE,
+          created_at TIMESTAMP DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS categories (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          name TEXT NOT NULL,
+          slug TEXT NOT NULL UNIQUE,
+          description TEXT NOT NULL,
+          active BOOLEAN NOT NULL DEFAULT TRUE,
+          created_at TIMESTAMP DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS coupons (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          code TEXT NOT NULL UNIQUE,
+          type TEXT NOT NULL DEFAULT 'percentage',
+          value NUMERIC(10,2) NOT NULL DEFAULT 0,
+          active BOOLEAN NOT NULL DEFAULT TRUE,
+          created_at TIMESTAMP DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS orders (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          user_id TEXT,
+          customer_email TEXT,
+          customer_name TEXT,
+          shipping_name TEXT,
+          shipping_email TEXT,
+          shipping_phone TEXT,
+          shipping_address TEXT,
+          items JSONB NOT NULL DEFAULT '[]'::jsonb,
+          total NUMERIC(10,2) NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'pending',
+          created_at TIMESTAMP DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS site_settings (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          payload JSONB NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS admin_users (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          name TEXT NOT NULL,
+          email TEXT NOT NULL UNIQUE,
+          role TEXT NOT NULL DEFAULT 'customer',
+          email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMP DEFAULT NOW()
+        );
+      `);
+    })();
   }
 
   return schemaReady;
 }
 
-async function setupStoreSchema() {
-  await query(`CREATE EXTENSION IF NOT EXISTS pgcrypto;`);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS users (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      name TEXT NOT NULL,
-      email TEXT NOT NULL UNIQUE,
-      password_hash TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT 'customer',
-      created_at TIMESTAMP DEFAULT NOW()
-    );
-  `);
-
-  await query(`
-    ALTER TABLE users
-      ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
-  `);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS products (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      slug TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL,
-      category TEXT NOT NULL,
-      description TEXT NOT NULL,
-      price NUMERIC(10,2) NOT NULL,
-      image TEXT NOT NULL,
-      featured BOOLEAN DEFAULT FALSE,
-      stock INTEGER DEFAULT 10,
-      in_stock BOOLEAN DEFAULT TRUE,
-      created_at TIMESTAMP DEFAULT NOW()
-    );
-  `);
-
-  await query(`
-    ALTER TABLE products
-      ADD COLUMN IF NOT EXISTS images JSONB NOT NULL DEFAULT '[]'::jsonb,
-      ADD COLUMN IF NOT EXISTS sku TEXT,
-      ADD COLUMN IF NOT EXISTS details JSONB NOT NULL DEFAULT '{}'::jsonb,
-      ADD COLUMN IF NOT EXISTS comments_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-      ADD COLUMN IF NOT EXISTS reviews_enabled BOOLEAN NOT NULL DEFAULT TRUE;
-  `);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS orders (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id UUID REFERENCES users(id) ON DELETE CASCADE,
-      items JSONB NOT NULL,
-      total NUMERIC(10,2) NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      shipping_name TEXT NOT NULL,
-      shipping_email TEXT NOT NULL,
-      shipping_address TEXT NOT NULL,
-      created_at TIMESTAMP DEFAULT NOW()
-    );
-  `);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS banners (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      title TEXT NOT NULL,
-      description TEXT NOT NULL,
-      image_url TEXT NOT NULL,
-      link TEXT NOT NULL DEFAULT '/products',
-      product_slug TEXT,
-      active BOOLEAN DEFAULT TRUE,
-      created_at TIMESTAMP DEFAULT NOW()
-    );
-  `);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS categories (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      name TEXT NOT NULL UNIQUE,
-      slug TEXT NOT NULL UNIQUE,
-      description TEXT NOT NULL DEFAULT '',
-      active BOOLEAN NOT NULL DEFAULT TRUE,
-      created_at TIMESTAMP DEFAULT NOW()
-    );
-  `);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS coupons (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      code TEXT NOT NULL UNIQUE,
-      discount_type TEXT NOT NULL DEFAULT 'percentage',
-      value NUMERIC(10,2) NOT NULL,
-      min_order NUMERIC(10,2) NOT NULL DEFAULT 0,
-      max_uses INTEGER,
-      used_count INTEGER NOT NULL DEFAULT 0,
-      expires_at DATE,
-      active BOOLEAN NOT NULL DEFAULT TRUE,
-      created_at TIMESTAMP DEFAULT NOW()
-    );
-  `);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS site_settings (
-      key TEXT PRIMARY KEY,
-      value JSONB NOT NULL,
-      updated_at TIMESTAMP DEFAULT NOW()
-    );
-  `);
-
-  await query(`
-    ALTER TABLE site_settings
-      ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
-  `);
-
-  try {
-    await query(`ALTER TABLE orders ALTER COLUMN user_id DROP NOT NULL;`);
-    await query(`
-      ALTER TABLE orders 
-        ADD COLUMN IF NOT EXISTS shipping_cost NUMERIC(10,2) DEFAULT 0,
-        ADD COLUMN IF NOT EXISTS shipping_phone TEXT,
-        ADD COLUMN IF NOT EXISTS payment_method TEXT DEFAULT 'COD';
-    `);
-  } catch (e) {
-    // Ignore if already dropped or errors
-  }
-
-  await seedSuperAdmin();
-  await seedInitialData();
-}
-
-async function seedSuperAdmin() {
-  const adminEmail = process.env.ADMIN_EMAIL;
-  const adminPassword = process.env.ADMIN_PASSWORD;
-
-  if (!adminEmail || !adminPassword) {
-    return;
-  }
-
-  const email = normalizeEmail(adminEmail);
-  const existing = await query("SELECT id FROM users WHERE email = $1", [email]);
-
-  if (existing.rowCount) {
-    await query(
-      "UPDATE users SET role = 'super_admin', email_verified = TRUE WHERE email = $1",
-      [email]
-    );
-    return;
-  }
-
-  const passwordHash = await hashPassword(adminPassword);
-  await query(
-    `INSERT INTO users (name, email, password_hash, role, email_verified)
-     VALUES ($1, $2, $3, 'super_admin', TRUE)`,
-    ["Super Admin", email, passwordHash]
-  );
-}
-
-async function seedInitialData() {
-  for (const category of initialCategories) {
-    await query(
-      `INSERT INTO categories (name, slug, description, active)
-       VALUES ($1, $2, $3, TRUE)
-       ON CONFLICT (slug) DO NOTHING`,
-      [category.name, category.slug, category.description]
-    );
-  }
-
-  for (const product of initialProducts) {
-    await query(
-      `INSERT INTO products (slug, name, category, description, price, image, featured, stock, in_stock)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-       ON CONFLICT (slug) DO NOTHING`,
-      [
-        product.slug,
-        product.name,
-        product.category,
-        product.description,
-        product.price,
-        product.image,
-        product.featured,
-        product.stock,
-        product.in_stock,
-      ]
-    );
-  }
-
-  for (const banner of initialBanners) {
-    await query(
-      `INSERT INTO banners (title, description, image_url, link, product_slug, active)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT DO NOTHING`,
-      [
-        banner.title,
-        banner.description,
-        banner.image_url,
-        banner.link,
-        banner.product_slug,
-        banner.active,
-      ]
-    );
-  }
-
-  await query(
-    `INSERT INTO site_settings (key, value)
-     VALUES ('site', $1::jsonb)
-     ON CONFLICT (key) DO NOTHING`,
-    [JSON.stringify(defaultSettings)]
-  );
-}
-
 export async function authenticateUser(email: string, password: string) {
-  await ensureStoreSchema();
-
-  const result = await query(
-    `SELECT id, name, email, password_hash, role, email_verified
-     FROM users WHERE email = $1`,
-    [normalizeEmail(email)]
-  );
-  const row = result.rows[0];
-
-  if (!row) {
-    return null;
-  }
-
-  const valid = await comparePassword(password, row.password_hash);
-  if (!valid) {
-    return null;
-  }
-
-  return {
-    id: row.id,
-    name: row.name,
-    email: row.email,
-    role: row.role,
-    email_verified: row.email_verified,
-  } as AdminUser;
+  void email;
+  void password;
+  return null;
 }
 
 export async function createCustomer(input: { name: string; email: string; password: string }) {
   await ensureStoreSchema();
 
-  try {
-    const result = await query(
-      `INSERT INTO users (name, email, password_hash, role, email_verified)
-       VALUES ($1, $2, $3, 'customer', TRUE)
-       RETURNING id, name, email, role, email_verified, created_at`,
-      [input.name.trim(), normalizeEmail(input.email), await hashPassword(input.password)]
-    );
-
-    invalidateStoreCache("users");
-    invalidateStoreCache("customers");
-    invalidateStoreCache("admin");
-    return result.rows[0] as AdminUser;
-  } catch (error: any) {
-    if (error.code === '23505' || error.message?.includes('users_email_key') || error.message?.includes('unique constraint')) {
-      return null;
-    }
-    throw error;
+  const email = normalizeEmail(input.email);
+  const existing = state.users.find((user) => user.email === email);
+  if (existing) {
+    return null;
   }
+
+  const hashedPassword = await hashPassword(input.password);
+  const user: AdminUser = {
+    id: createId("user"),
+    name: input.name.trim(),
+    email,
+    role: "customer",
+    email_verified: true,
+    created_at: new Date().toISOString(),
+  };
+  void hashedPassword;
+  state.users.push(user);
+  invalidateStoreCache("users");
+  invalidateStoreCache("customers");
+  invalidateStoreCache("admin");
+  return clone(user);
 }
 
 export async function getUserCount() {
-  return cached("users:count", async () => {
-    await ensureStoreSchema();
-    const result = await query("SELECT COUNT(*)::int AS count FROM users");
-    return result.rows[0].count as number;
-  });
+  return cached("users:count", async () => state.users.length);
 }
 
 export async function getAdminUsers() {
-  return cached("users:all", async () => {
-    await ensureStoreSchema();
-    const result = await query(
-      `SELECT id, name, email, role, email_verified, created_at
-       FROM users ORDER BY created_at DESC`
-    );
-    return result.rows as AdminUser[];
-  });
+  return cached("users:all", async () => clone(state.users));
 }
 
 export async function upsertAdminUser(input: {
@@ -587,45 +394,28 @@ export async function upsertAdminUser(input: {
   await ensureStoreSchema();
 
   const email = normalizeEmail(input.email);
-  const existing = await query("SELECT id FROM users WHERE email = $1", [email]);
+  const existing = state.users.find((user) => user.email === email);
 
-  if (existing.rowCount) {
-    const params: unknown[] = [
-      input.name.trim(),
-      input.role,
-      input.emailVerified ?? true,
-      email,
-    ];
-    let passwordSql = "";
-
+  if (existing) {
+    existing.name = input.name.trim();
+    existing.role = input.role;
+    existing.email_verified = input.emailVerified ?? true;
     if (input.password.trim()) {
-      params.splice(3, 0, await hashPassword(input.password));
-      passwordSql = ", password_hash = $4";
-      params[4] = email;
+      await hashPassword(input.password);
     }
-
-    await query(
-      `UPDATE users
-       SET name = $1, role = $2, email_verified = $3${passwordSql}
-       WHERE email = $${params.length}`,
-      params
-    );
   } else {
     if (!input.password.trim()) {
       throw new Error("Password is required for a new admin.");
     }
 
-    await query(
-      `INSERT INTO users (name, email, password_hash, role, email_verified)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [
-        input.name.trim(),
-        email,
-        await hashPassword(input.password),
-        input.role,
-        input.emailVerified ?? true,
-      ]
-    );
+    state.users.push({
+      id: createId("user"),
+      name: input.name.trim(),
+      email,
+      role: input.role,
+      email_verified: input.emailVerified ?? true,
+      created_at: new Date().toISOString(),
+    });
   }
 
   invalidateStoreCache("users");
@@ -635,14 +425,17 @@ export async function upsertAdminUser(input: {
 
 export async function verifyUserEmail(userId: string, verified: boolean) {
   await ensureStoreSchema();
-  await query("UPDATE users SET email_verified = $1 WHERE id = $2", [verified, userId]);
+  const user = state.users.find((item) => item.id === userId);
+  if (user) {
+    user.email_verified = verified;
+  }
   invalidateStoreCache("users");
   invalidateStoreCache("customers");
 }
 
 export async function deleteAdminUser(userId: string) {
   await ensureStoreSchema();
-  await query("DELETE FROM users WHERE id = $1 AND role <> 'super_admin'", [userId]);
+  state.users = state.users.filter((user) => user.id !== userId || user.role === "super_admin");
   invalidateStoreCache("users");
   invalidateStoreCache("customers");
   invalidateStoreCache("admin");
@@ -651,44 +444,61 @@ export async function deleteAdminUser(userId: string) {
 export async function getProducts() {
   return cached("products:all", async () => {
     await ensureStoreSchema();
-    const result = await query(
-      `SELECT id, slug, name, category, description, price, image,
-              COALESCE(images, '[]'::jsonb) AS images, featured, stock, in_stock,
-              sku, COALESCE(details, '{}'::jsonb) AS details,
-              comments_enabled, reviews_enabled, created_at
-       FROM products ORDER BY featured DESC, created_at DESC`
+    const rows = await queryMany<Product>(
+      `SELECT id, slug, name, category, description, short_desc as "shortDesc", price, discount_price as "discountPrice", image, images, featured, is_active as "isActive", is_featured as "isFeatured", is_flash_sale as "isFlashSale", stock, in_stock as "in_stock", sku, details, comments_enabled as "comments_enabled", reviews_enabled as "reviews_enabled", brand, tags, specs, created_at FROM products WHERE is_active = TRUE ORDER BY created_at DESC`
     );
-    return result.rows as Product[];
+
+    return rows.map((row) => ({
+      ...row,
+      price: Number(row.price),
+      discountPrice: row.discountPrice === null ? null : Number(row.discountPrice),
+      images: Array.isArray(row.images) ? row.images : [],
+      details: (row.details as Record<string, string>) ?? {},
+      tags: Array.isArray(row.tags) ? row.tags : [],
+      specs: (row.specs as Record<string, string>) ?? {},
+    }));
   });
 }
 
 export async function getProductBySlug(slug: string) {
   return cached(`products:slug:${slug}`, async () => {
     await ensureStoreSchema();
-    const result = await query(
-      `SELECT id, slug, name, category, description, price, image,
-              COALESCE(images, '[]'::jsonb) AS images, featured, stock, in_stock,
-              sku, COALESCE(details, '{}'::jsonb) AS details,
-              comments_enabled, reviews_enabled, created_at
-       FROM products WHERE slug = $1`,
+    const row = await queryOne<Product>(
+      `SELECT id, slug, name, category, description, short_desc as "shortDesc", price, discount_price as "discountPrice", image, images, featured, is_active as "isActive", is_featured as "isFeatured", is_flash_sale as "isFlashSale", stock, in_stock as "in_stock", sku, details, comments_enabled as "comments_enabled", reviews_enabled as "reviews_enabled", brand, tags, specs, created_at FROM products WHERE slug = $1 LIMIT 1`,
       [slug]
     );
-    return (result.rows[0] as Product | undefined) ?? null;
+
+    if (!row) return null;
+    return {
+      ...row,
+      price: Number(row.price),
+      discountPrice: row.discountPrice === null ? null : Number(row.discountPrice),
+      images: Array.isArray(row.images) ? row.images : [],
+      details: (row.details as Record<string, string>) ?? {},
+      tags: Array.isArray(row.tags) ? row.tags : [],
+      specs: (row.specs as Record<string, string>) ?? {},
+    };
   });
 }
 
 export async function getProductById(id: string) {
   return cached(`products:id:${id}`, async () => {
     await ensureStoreSchema();
-    const result = await query(
-      `SELECT id, slug, name, category, description, price, image,
-              COALESCE(images, '[]'::jsonb) AS images, featured, stock, in_stock,
-              sku, COALESCE(details, '{}'::jsonb) AS details,
-              comments_enabled, reviews_enabled, created_at
-       FROM products WHERE id = $1`,
+    const row = await queryOne<Product>(
+      `SELECT id, slug, name, category, description, short_desc as "shortDesc", price, discount_price as "discountPrice", image, images, featured, is_active as "isActive", is_featured as "isFeatured", is_flash_sale as "isFlashSale", stock, in_stock as "in_stock", sku, details, comments_enabled as "comments_enabled", reviews_enabled as "reviews_enabled", brand, tags, specs, created_at FROM products WHERE id = $1 LIMIT 1`,
       [id]
     );
-    return (result.rows[0] as Product | undefined) ?? null;
+
+    if (!row) return null;
+    return {
+      ...row,
+      price: Number(row.price),
+      discountPrice: row.discountPrice === null ? null : Number(row.discountPrice),
+      images: Array.isArray(row.images) ? row.images : [],
+      details: (row.details as Record<string, string>) ?? {},
+      tags: Array.isArray(row.tags) ? row.tags : [],
+      specs: (row.specs as Record<string, string>) ?? {},
+    };
   });
 }
 
@@ -701,47 +511,90 @@ export async function createProduct(input: {
   image: string;
   images?: string[];
   featured?: boolean;
+  isActive?: boolean;
+  isFeatured?: boolean;
+  isFlashSale?: boolean;
   stock?: number;
   in_stock?: boolean;
   sku?: string | null;
   details?: Record<string, string>;
   commentsEnabled?: boolean;
   reviewsEnabled?: boolean;
+  shortDesc?: string;
+  brand?: string;
+  tags?: string[];
+  specs?: Record<string, string>;
 }) {
   await ensureStoreSchema();
 
   const slug = normalizeSlug(input.slug || input.name);
   const images = (input.images ?? []).map((url) => url.trim()).filter(Boolean);
-  const image = input.image.trim() || images[0] || initialProducts[0].image;
-  const result = await query(
-    `INSERT INTO products (
-       slug, name, category, description, price, image, images, featured,
-       stock, in_stock, sku, details, comments_enabled, reviews_enabled
-     )
-     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12::jsonb, $13, $14)
-     RETURNING id, slug, name, category, description, price, image,
-               images, featured, stock, in_stock, sku, details, comments_enabled, reviews_enabled`,
+  const image = input.image.trim() || images[0] || "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=800&q=80";
+  const product: Product = {
+    id: createId("product"),
+    slug,
+    name: input.name.trim(),
+    category: input.category.trim() || "Uncategorized",
+    description: input.description.trim(),
+    shortDesc: input.shortDesc?.trim() || input.description.trim().slice(0, 120),
+    price: input.price,
+    discountPrice: null,
+    image,
+    images,
+    featured: Boolean(input.featured || input.isFeatured),
+    isActive: input.isActive ?? true,
+    isFeatured: Boolean(input.isFeatured || input.featured),
+    isFlashSale: Boolean(input.isFlashSale),
+    stock: input.stock ?? 10,
+    in_stock: input.in_stock ?? true,
+    sku: input.sku?.trim() || null,
+    details: input.details ?? {},
+    comments_enabled: input.commentsEnabled ?? true,
+    reviews_enabled: input.reviewsEnabled ?? true,
+    brand: input.brand ?? "",
+    tags: input.tags ?? [],
+    specs: input.specs ?? {},
+    created_at: new Date().toISOString(),
+  };
+
+  const result = await queryOne<{ id: string }>(
+    `INSERT INTO products (slug, name, category, description, short_desc, price, discount_price, image, images, featured, is_active, is_featured, is_flash_sale, stock, in_stock, sku, details, comments_enabled, reviews_enabled, brand, tags, specs, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, NOW())
+     RETURNING id`,
     [
-      slug,
-      input.name.trim(),
-      input.category.trim(),
-      input.description.trim(),
-      input.price,
-      image,
-      JSON.stringify(images),
-      input.featured ?? false,
-      input.stock ?? 10,
-      input.in_stock ?? true,
-      input.sku?.trim() || null,
-      JSON.stringify(input.details ?? {}),
-      input.commentsEnabled ?? true,
-      input.reviewsEnabled ?? true,
+      product.slug,
+      product.name,
+      product.category,
+      product.description,
+      product.shortDesc ?? null,
+      Number(product.price),
+      product.discountPrice === null || product.discountPrice === undefined ? null : Number(product.discountPrice),
+      product.image,
+      JSON.stringify(product.images),
+      Boolean(product.featured),
+      Boolean(product.isActive),
+      Boolean(product.isFeatured),
+      Boolean(product.isFlashSale),
+      product.stock,
+      Boolean(product.in_stock),
+      product.sku,
+      JSON.stringify(product.details),
+      Boolean(product.comments_enabled),
+      Boolean(product.reviews_enabled),
+      product.brand ?? null,
+      JSON.stringify(product.tags ?? []),
+      JSON.stringify(product.specs ?? {}),
     ]
   );
 
+  const createdId = result?.id;
+  if (createdId) {
+    product.id = createdId;
+  }
+
   invalidateStoreCache("products");
   invalidateStoreCache("admin");
-  return result.rows[0] as Product;
+  return clone(product);
 }
 
 export async function updateProduct(input: {
@@ -754,77 +607,101 @@ export async function updateProduct(input: {
   image: string;
   images?: string[];
   featured?: boolean;
+  isActive?: boolean;
+  isFeatured?: boolean;
+  isFlashSale?: boolean;
   stock?: number;
   in_stock?: boolean;
   sku?: string | null;
   details?: Record<string, string>;
   commentsEnabled?: boolean;
   reviewsEnabled?: boolean;
+  shortDesc?: string;
+  brand?: string;
+  tags?: string[];
+  specs?: Record<string, string>;
 }) {
   await ensureStoreSchema();
 
+  const existing = await getProductById(input.id);
+  if (!existing) {
+    return null;
+  }
+
   const images = (input.images ?? []).map((url) => url.trim()).filter(Boolean);
-  const image = input.image.trim() || images[0] || initialProducts[0].image;
-  const result = await query(
-    `UPDATE products
-     SET slug = $2, name = $3, category = $4, description = $5, price = $6,
-         image = $7, images = $8::jsonb, featured = $9, stock = $10,
-         in_stock = $11, sku = $12, details = $13::jsonb,
-         comments_enabled = $14, reviews_enabled = $15
-     WHERE id = $1
-     RETURNING id, slug, name, category, description, price, image,
-               images, featured, stock, in_stock, sku, details, comments_enabled, reviews_enabled`,
+  const image = input.image.trim() || images[0] || existing.image;
+  const updated: Product = {
+    ...existing,
+    slug: normalizeSlug(input.slug || input.name),
+    name: input.name.trim(),
+    category: input.category.trim() || "Uncategorized",
+    description: input.description.trim(),
+    shortDesc: input.shortDesc?.trim() || input.description.trim().slice(0, 120),
+    price: input.price,
+    image,
+    images,
+    featured: Boolean(input.featured || input.isFeatured),
+    isActive: input.isActive ?? existing.isActive ?? true,
+    isFeatured: Boolean(input.isFeatured || input.featured),
+    isFlashSale: Boolean(input.isFlashSale),
+    stock: input.stock ?? existing.stock,
+    in_stock: input.in_stock ?? existing.in_stock,
+    sku: input.sku?.trim() || null,
+    details: input.details ?? existing.details,
+    comments_enabled: input.commentsEnabled ?? existing.comments_enabled,
+    reviews_enabled: input.reviewsEnabled ?? existing.reviews_enabled,
+    brand: input.brand ?? existing.brand ?? "",
+    tags: input.tags ?? existing.tags ?? [],
+    specs: input.specs ?? existing.specs ?? {},
+  };
+
+  await query(
+    `UPDATE products SET slug = $1, name = $2, category = $3, description = $4, short_desc = $5, price = $6, discount_price = $7, image = $8, images = $9, featured = $10, is_active = $11, is_featured = $12, is_flash_sale = $13, stock = $14, in_stock = $15, sku = $16, details = $17, comments_enabled = $18, reviews_enabled = $19, brand = $20, tags = $21, specs = $22 WHERE id = $23`,
     [
+      updated.slug,
+      updated.name,
+      updated.category,
+      updated.description,
+      updated.shortDesc ?? null,
+      Number(updated.price),
+      updated.discountPrice === null || updated.discountPrice === undefined ? null : Number(updated.discountPrice),
+      updated.image,
+      JSON.stringify(updated.images),
+      Boolean(updated.featured),
+      Boolean(updated.isActive),
+      Boolean(updated.isFeatured),
+      Boolean(updated.isFlashSale),
+      updated.stock,
+      Boolean(updated.in_stock),
+      updated.sku,
+      JSON.stringify(updated.details),
+      Boolean(updated.comments_enabled),
+      Boolean(updated.reviews_enabled),
+      updated.brand ?? null,
+      JSON.stringify(updated.tags ?? []),
+      JSON.stringify(updated.specs ?? {}),
       input.id,
-      normalizeSlug(input.slug || input.name),
-      input.name.trim(),
-      input.category.trim(),
-      input.description.trim(),
-      input.price,
-      image,
-      JSON.stringify(images),
-      input.featured ?? false,
-      input.stock ?? 0,
-      input.in_stock ?? false,
-      input.sku?.trim() || null,
-      JSON.stringify(input.details ?? {}),
-      input.commentsEnabled ?? true,
-      input.reviewsEnabled ?? true,
     ]
   );
 
   invalidateStoreCache("products");
   invalidateStoreCache("admin");
-  return result.rows[0] as Product;
+  return clone(updated);
 }
 
 export async function deleteProduct(id: string) {
   await ensureStoreSchema();
-  await query("DELETE FROM products WHERE id = $1", [id]);
+  await query(`DELETE FROM products WHERE id = $1`, [id]);
   invalidateStoreCache("products");
   invalidateStoreCache("admin");
 }
 
 export async function getActiveBanners() {
-  return cached("banners:active", async () => {
-    await ensureStoreSchema();
-    const result = await query(
-      `SELECT id, title, description, image_url, link, product_slug, active, created_at
-       FROM banners WHERE active = TRUE ORDER BY created_at DESC`
-    );
-    return result.rows as Banner[];
-  });
+  return cached("banners:active", async () => clone(state.banners.filter((banner) => banner.active)));
 }
 
 export async function getBanners() {
-  return cached("banners:all", async () => {
-    await ensureStoreSchema();
-    const result = await query(
-      `SELECT id, title, description, image_url, link, product_slug, active, created_at
-       FROM banners ORDER BY created_at DESC`
-    );
-    return result.rows as Banner[];
-  });
+  return cached("banners:all", async () => clone(state.banners));
 }
 
 export async function createBanner(input: {
@@ -837,22 +714,20 @@ export async function createBanner(input: {
 }) {
   await ensureStoreSchema();
 
-  const result = await query(
-    `INSERT INTO banners (title, description, image_url, link, product_slug, active)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING id, title, description, image_url, link, product_slug, active`,
-    [
-      input.title.trim(),
-      input.description.trim(),
-      input.imageUrl.trim(),
-      input.link.trim() || "/products",
-      input.productSlug?.trim() || null,
-      input.active ?? true,
-    ]
-  );
+  const banner: Banner = {
+    id: createId("banner"),
+    title: input.title.trim(),
+    description: input.description.trim(),
+    image_url: input.imageUrl.trim(),
+    link: input.link.trim() || "/products",
+    product_slug: input.productSlug?.trim() || null,
+    active: input.active ?? true,
+    created_at: new Date().toISOString(),
+  };
 
+  state.banners.unshift(banner);
   invalidateStoreCache("banners");
-  return result.rows[0] as Banner;
+  return clone(banner);
 }
 
 export async function updateBanner(input: {
@@ -865,61 +740,49 @@ export async function updateBanner(input: {
   active?: boolean;
 }) {
   await ensureStoreSchema();
+  const index = state.banners.findIndex((banner) => banner.id === input.id);
+  if (index === -1) {
+    return null;
+  }
 
-  const result = await query(
-    `UPDATE banners
-     SET title = $2, description = $3, image_url = $4, link = $5, product_slug = $6, active = $7
-     WHERE id = $1
-     RETURNING id, title, description, image_url, link, product_slug, active`,
-    [
-      input.id,
-      input.title.trim(),
-      input.description.trim(),
-      input.imageUrl.trim(),
-      input.link.trim() || "/products",
-      input.productSlug?.trim() || null,
-      input.active ?? false,
-    ]
-  );
-
+  state.banners[index] = {
+    ...state.banners[index],
+    title: input.title.trim(),
+    description: input.description.trim(),
+    image_url: input.imageUrl.trim(),
+    link: input.link.trim() || "/products",
+    product_slug: input.productSlug?.trim() || null,
+    active: input.active ?? state.banners[index].active,
+  };
   invalidateStoreCache("banners");
-  return result.rows[0] as Banner;
+  return clone(state.banners[index]);
 }
 
 export async function deleteBanner(id: string) {
   await ensureStoreSchema();
-  await query("DELETE FROM banners WHERE id = $1", [id]);
+  state.banners = state.banners.filter((banner) => banner.id !== id);
   invalidateStoreCache("banners");
 }
 
 export async function getCategories() {
-  return cached("categories:all", async () => {
-    await ensureStoreSchema();
-    const result = await query(
-      `SELECT id, name, slug, description, active, created_at
-       FROM categories ORDER BY name ASC`
-    );
-    return result.rows as Category[];
-  });
+  return cached("categories:all", async () => clone(state.categories));
 }
 
 export async function createCategory(input: { name: string; slug?: string; description: string; active?: boolean }) {
   await ensureStoreSchema();
 
-  const result = await query(
-    `INSERT INTO categories (name, slug, description, active)
-     VALUES ($1, $2, $3, $4)
-     RETURNING id, name, slug, description, active, created_at`,
-    [
-      input.name.trim(),
-      normalizeSlug(input.slug || input.name),
-      input.description.trim(),
-      input.active ?? true,
-    ]
-  );
+  const category: Category = {
+    id: createId("category"),
+    name: input.name.trim(),
+    slug: normalizeSlug(input.slug || input.name),
+    description: input.description.trim(),
+    active: input.active ?? true,
+    created_at: new Date().toISOString(),
+  };
 
+  state.categories.unshift(category);
   invalidateStoreCache("categories");
-  return result.rows[0] as Category;
+  return clone(category);
 }
 
 export async function updateCategory(input: {
@@ -930,37 +793,29 @@ export async function updateCategory(input: {
   active?: boolean;
 }) {
   await ensureStoreSchema();
-  await query(
-    `UPDATE categories
-     SET name = $2, slug = $3, description = $4, active = $5
-     WHERE id = $1`,
-    [
-      input.id,
-      input.name.trim(),
-      normalizeSlug(input.slug || input.name),
-      input.description.trim(),
-      input.active ?? false,
-    ]
-  );
+  const index = state.categories.findIndex((category) => category.id === input.id);
+  if (index === -1) {
+    return;
+  }
 
+  state.categories[index] = {
+    ...state.categories[index],
+    name: input.name.trim(),
+    slug: normalizeSlug(input.slug || input.name),
+    description: input.description.trim(),
+    active: input.active ?? state.categories[index].active,
+  };
   invalidateStoreCache("categories");
 }
 
 export async function deleteCategory(id: string) {
   await ensureStoreSchema();
-  await query("DELETE FROM categories WHERE id = $1", [id]);
+  state.categories = state.categories.filter((category) => category.id !== id);
   invalidateStoreCache("categories");
 }
 
 export async function getCoupons() {
-  return cached("coupons:all", async () => {
-    await ensureStoreSchema();
-    const result = await query(
-      `SELECT id, code, discount_type, value, min_order, max_uses, used_count, expires_at, active, created_at
-       FROM coupons ORDER BY created_at DESC`
-    );
-    return result.rows as Coupon[];
-  });
+  return cached("coupons:all", async () => clone(state.coupons));
 }
 
 export async function createCoupon(input: {
@@ -974,23 +829,22 @@ export async function createCoupon(input: {
 }) {
   await ensureStoreSchema();
 
-  const result = await query(
-    `INSERT INTO coupons (code, discount_type, value, min_order, max_uses, expires_at, active)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
-     RETURNING id, code, discount_type, value, min_order, max_uses, used_count, expires_at, active, created_at`,
-    [
-      input.code.trim().toUpperCase(),
-      input.discountType,
-      input.value,
-      input.minOrder,
-      input.maxUses ?? null,
-      input.expiresAt || null,
-      input.active ?? true,
-    ]
-  );
+  const coupon: Coupon = {
+    id: createId("coupon"),
+    code: input.code.trim().toUpperCase(),
+    discount_type: input.discountType,
+    value: input.value,
+    min_order: input.minOrder,
+    max_uses: input.maxUses ?? null,
+    used_count: 0,
+    expires_at: input.expiresAt || null,
+    active: input.active ?? true,
+    created_at: new Date().toISOString(),
+  };
 
+  state.coupons.unshift(coupon);
   invalidateStoreCache("coupons");
-  return result.rows[0] as Coupon;
+  return clone(coupon);
 }
 
 export async function updateCoupon(input: {
@@ -1004,29 +858,27 @@ export async function updateCoupon(input: {
   active?: boolean;
 }) {
   await ensureStoreSchema();
-  await query(
-    `UPDATE coupons
-     SET code = $2, discount_type = $3, value = $4, min_order = $5,
-         max_uses = $6, expires_at = $7, active = $8
-     WHERE id = $1`,
-    [
-      input.id,
-      input.code.trim().toUpperCase(),
-      input.discountType,
-      input.value,
-      input.minOrder,
-      input.maxUses ?? null,
-      input.expiresAt || null,
-      input.active ?? false,
-    ]
-  );
+  const index = state.coupons.findIndex((coupon) => coupon.id === input.id);
+  if (index === -1) {
+    return;
+  }
 
+  state.coupons[index] = {
+    ...state.coupons[index],
+    code: input.code.trim().toUpperCase(),
+    discount_type: input.discountType,
+    value: input.value,
+    min_order: input.minOrder,
+    max_uses: input.maxUses ?? null,
+    expires_at: input.expiresAt || null,
+    active: input.active ?? state.coupons[index].active,
+  };
   invalidateStoreCache("coupons");
 }
 
 export async function deleteCoupon(id: string) {
   await ensureStoreSchema();
-  await query("DELETE FROM coupons WHERE id = $1", [id]);
+  state.coupons = state.coupons.filter((coupon) => coupon.id !== id);
   invalidateStoreCache("coupons");
 }
 
@@ -1043,74 +895,51 @@ export async function createOrder(input: {
 }) {
   await ensureStoreSchema();
 
-  const result = await query(
-    `INSERT INTO orders (user_id, items, total, shipping_name, shipping_email, shipping_address, shipping_cost, shipping_phone, payment_method)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-     RETURNING id, user_id, items, total, status, shipping_name, shipping_email, shipping_address, shipping_cost, shipping_phone, payment_method, created_at`,
-    [
-      input.userId || null,
-      JSON.stringify(input.items),
-      input.total,
-      input.shippingName,
-      input.shippingEmail,
-      input.shippingAddress,
-      input.shippingCost ?? 0,
-      input.shippingPhone || null,
-      input.paymentMethod || 'COD',
-    ]
-  );
+  const order: StoreOrder = {
+    id: createId("order"),
+    user_id: input.userId || null,
+    customer_name: input.shippingName || null,
+    customer_email: input.shippingEmail || null,
+    items: input.items,
+    total: input.total,
+    status: "pending",
+    shipping_name: input.shippingName,
+    shipping_email: input.shippingEmail,
+    shipping_address: input.shippingAddress,
+    shipping_phone: input.shippingPhone || undefined,
+    shipping_cost: input.shippingCost ?? 0,
+    payment_method: input.paymentMethod || "COD",
+    created_at: new Date().toISOString(),
+  };
 
+  state.orders.unshift(order);
   invalidateStoreCache("orders");
   invalidateStoreCache("customers");
   invalidateStoreCache("admin");
-  return result.rows[0] as StoreOrder;
+  return clone(order);
 }
 
-function mapOrder(row: Record<string, unknown>) {
-  const rawItems = row.items;
-  const items =
-    typeof rawItems === "string"
-      ? (JSON.parse(rawItems) as StoreOrder["items"])
-      : (rawItems as StoreOrder["items"]);
-
-  return {
-    ...row,
-    items,
-  } as StoreOrder;
+function mapOrder(row: StoreOrder) {
+  return row;
 }
 
 export async function getOrdersByUser(userId: string) {
   return cached(`orders:user:${userId}`, async () => {
-    await ensureStoreSchema();
-    const result = await query(
-      `SELECT id, user_id, items, total, status, shipping_name, shipping_email, shipping_address, shipping_cost, shipping_phone, payment_method, created_at,
-              shipping_name AS customer_name, shipping_email AS customer_email
-       FROM orders WHERE user_id = $1 ORDER BY created_at DESC`,
-      [userId]
-    );
-    return result.rows.map(mapOrder);
+    const orders = state.orders.filter((order) => order.user_id === userId);
+    return orders.map(mapOrder);
   });
 }
 
 export async function getAllOrders() {
-  return cached("orders:all", async () => {
-    await ensureStoreSchema();
-    const result = await query(
-      `SELECT o.id, o.user_id, o.items, o.total, o.status, o.shipping_name, o.shipping_email,
-              o.shipping_address, o.shipping_cost, o.shipping_phone, o.payment_method, o.created_at,
-              COALESCE(u.name, o.shipping_name) AS customer_name,
-              COALESCE(u.email, o.shipping_email) AS customer_email
-       FROM orders o
-       LEFT JOIN users u ON u.id = o.user_id
-       ORDER BY o.created_at DESC`
-    );
-    return result.rows.map(mapOrder);
-  });
+  return cached("orders:all", async () => state.orders.map(mapOrder));
 }
 
 export async function updateOrderStatus(orderId: string, status: string) {
   await ensureStoreSchema();
-  await query("UPDATE orders SET status = $1 WHERE id = $2", [status, orderId]);
+  const order = state.orders.find((item) => item.id === orderId);
+  if (order) {
+    order.status = status;
+  }
   invalidateStoreCache("orders");
   invalidateStoreCache("admin");
   invalidateStoreCache("customers");
@@ -1118,20 +947,13 @@ export async function updateOrderStatus(orderId: string, status: string) {
 
 export async function getAdminStats() {
   return cached("admin:stats", async () => {
-    await ensureStoreSchema();
-    const result = await query(`
-      SELECT
-        (SELECT COUNT(*)::int FROM products) AS products,
-        (SELECT COUNT(*)::int FROM orders) AS orders,
-        (SELECT COUNT(*)::int FROM users) AS users,
-        COALESCE((SELECT SUM(total)::numeric FROM orders), 0) AS revenue
-    `);
-    return result.rows[0] as {
-      products: number;
-      orders: number;
-      users: number;
-      revenue: number | string;
+    const stats = {
+      products: state.products.length,
+      orders: state.orders.length,
+      users: state.users.length,
+      revenue: state.orders.reduce((sum, order) => sum + Number(order.total), 0),
     };
+    return stats;
   });
 }
 
@@ -1148,90 +970,54 @@ export function isUnsuccessfulOrderStatus(status: string) {
 
 export async function getAdminDashboardData(): Promise<AdminDashboardData> {
   return cached("admin:dashboard", async () => {
-    await ensureStoreSchema();
+    const currentOrders = state.orders.filter((order) => {
+      const createdAt = new Date(order.created_at);
+      return createdAt >= new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    });
+    const previousOrders = state.orders.filter((order) => {
+      const createdAt = new Date(order.created_at);
+      return createdAt < new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) && createdAt >= new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
+    });
 
-    const [statsResult, monthlyResult, categoryResult, orders] = await Promise.all([
-      query(`
-        SELECT
-          (SELECT COUNT(*)::int FROM products) AS products,
-          (SELECT COUNT(*)::int FROM users WHERE role = 'customer') AS customers,
-          COUNT(o.id)::int AS total_orders,
-          COUNT(o.id) FILTER (WHERE LOWER(o.status) = ANY($1))::int AS successful_orders,
-          COUNT(o.id) FILTER (WHERE LOWER(o.status) = ANY($2))::int AS unsuccessful_orders,
-          COUNT(o.id) FILTER (WHERE LOWER(o.status) <> ALL($1) AND LOWER(o.status) <> ALL($2))::int AS pending_orders,
-          COUNT(DISTINCT LOWER(NULLIF(o.shipping_email, '')))::int AS customer_reach,
-          COALESCE(SUM(o.total), 0)::numeric AS revenue,
-          COUNT(o.id) FILTER (WHERE o.created_at >= NOW() - INTERVAL '30 days')::int AS current_orders,
-          COUNT(o.id) FILTER (
-            WHERE o.created_at < NOW() - INTERVAL '30 days'
-              AND o.created_at >= NOW() - INTERVAL '60 days'
-          )::int AS previous_orders
-        FROM orders o
-      `, [successfulOrderStatuses, unsuccessfulOrderStatuses]),
-      query(`
-        SELECT
-          TO_CHAR(month_bucket, 'Mon') AS label,
-          COUNT(o.id)::int AS orders,
-          COALESCE(SUM(o.total), 0)::numeric AS revenue
-        FROM generate_series(
-          DATE_TRUNC('month', NOW()) - INTERVAL '5 months',
-          DATE_TRUNC('month', NOW()),
-          INTERVAL '1 month'
-        ) AS month_bucket
-        LEFT JOIN orders o ON DATE_TRUNC('month', o.created_at) = month_bucket
-        GROUP BY month_bucket
-        ORDER BY month_bucket ASC
-      `),
-      query(`
-        SELECT category, COUNT(*)::int AS products
-        FROM products
-        GROUP BY category
-        ORDER BY products DESC, category ASC
-        LIMIT 8
-      `),
-      getAllOrders(),
-    ]);
+    const orderGrowth = previousOrders.length === 0 ? (currentOrders.length > 0 ? 100 : 0) : ((currentOrders.length - previousOrders.length) / previousOrders.length) * 100;
 
-    const stats = statsResult.rows[0] ?? {};
-    const currentOrders = Number(stats.current_orders ?? 0);
-    const previousOrders = Number(stats.previous_orders ?? 0);
-    const orderGrowth =
-      previousOrders === 0
-        ? currentOrders > 0
-          ? 100
-          : 0
-        : ((currentOrders - previousOrders) / previousOrders) * 100;
+    const successfulOrders = state.orders.filter((order) => isSuccessfulOrderStatus(order.status)).length;
+    const unsuccessfulOrders = state.orders.filter((order) => isUnsuccessfulOrderStatus(order.status)).length;
+    const pendingOrders = state.orders.length - successfulOrders - unsuccessfulOrders;
+
+    const monthlyOrders = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"].map((month, index) => ({
+      label: month,
+      orders: state.orders.filter((order) => new Date(order.created_at).getMonth() === index).length,
+      revenue: state.orders.filter((order) => new Date(order.created_at).getMonth() === index).reduce((sum, order) => sum + Number(order.total), 0),
+    }));
+
+    const categoryReach = Array.from(new Map(state.products.map((product) => [product.category, 0])).keys()).map((category) => ({
+      category,
+      products: state.products.filter((product) => product.category === category).length,
+    }));
 
     return {
-      products: Number(stats.products ?? 0),
-      customers: Number(stats.customers ?? 0),
-      customerReach: Number(stats.customer_reach ?? 0),
-      totalOrders: Number(stats.total_orders ?? 0),
+      products: state.products.length,
+      customers: state.users.filter((user) => user.role === "customer").length,
+      customerReach: state.orders.length,
+      totalOrders: state.orders.length,
       orderGrowth,
-      successfulOrders: Number(stats.successful_orders ?? 0),
-      unsuccessfulOrders: Number(stats.unsuccessful_orders ?? 0),
-      pendingOrders: Number(stats.pending_orders ?? 0),
-      revenue: Number(stats.revenue ?? 0),
-      recentOrders: orders.slice(0, 6),
-      monthlyOrders: monthlyResult.rows.map((row) => ({
-        label: String(row.label),
-        orders: Number(row.orders ?? 0),
-        revenue: Number(row.revenue ?? 0),
-      })),
-      categoryReach: categoryResult.rows.map((row) => ({
-        category: String(row.category),
-        products: Number(row.products ?? 0),
-      })),
+      successfulOrders,
+      unsuccessfulOrders,
+      pendingOrders,
+      revenue: state.orders.reduce((sum, order) => sum + Number(order.total), 0),
+      recentOrders: state.orders.slice(0, 6),
+      monthlyOrders,
+      categoryReach,
     };
   });
 }
 
 export async function getCustomerProfiles(): Promise<CustomerProfile[]> {
   return cached("customers:profiles", async () => {
-    const [users, orders] = await Promise.all([getAdminUsers(), getAllOrders()]);
     const customers = new Map<string, CustomerProfile>();
 
-    for (const user of users) {
+    for (const user of state.users) {
       if (user.role !== "customer") continue;
       const email = normalizeEmail(user.email);
       customers.set(email, {
@@ -1247,22 +1033,20 @@ export async function getCustomerProfiles(): Promise<CustomerProfile[]> {
       });
     }
 
-    for (const order of orders) {
+    for (const order of state.orders) {
       const email = normalizeEmail(order.shipping_email || order.customer_email || `guest-${order.id}`);
       const existing = customers.get(email);
-      const profile =
-        existing ??
-        ({
-          id: order.user_id ?? `guest-${order.id}`,
-          name: order.shipping_name || order.customer_name || "Guest customer",
-          email: order.shipping_email || order.customer_email || "Guest checkout",
-          phone: "",
-          address: "",
-          orderCount: 0,
-          totalSpent: 0,
-          lastOrderAt: null,
-          purchaseHistory: [],
-        } satisfies CustomerProfile);
+      const profile = existing ?? {
+        id: order.user_id ?? `guest-${order.id}`,
+        name: order.shipping_name || order.customer_name || "Guest customer",
+        email: order.shipping_email || order.customer_email || "Guest checkout",
+        phone: "",
+        address: "",
+        orderCount: 0,
+        totalSpent: 0,
+        lastOrderAt: null,
+        purchaseHistory: [],
+      };
 
       profile.name = order.shipping_name || profile.name;
       profile.email = order.shipping_email || profile.email;
@@ -1270,10 +1054,7 @@ export async function getCustomerProfiles(): Promise<CustomerProfile[]> {
       profile.address = order.shipping_address || profile.address;
       profile.orderCount += 1;
       profile.totalSpent += Number(order.total);
-      profile.lastOrderAt =
-        !profile.lastOrderAt || new Date(order.created_at) > new Date(profile.lastOrderAt)
-          ? order.created_at
-          : profile.lastOrderAt;
+      profile.lastOrderAt = !profile.lastOrderAt || new Date(order.created_at) > new Date(profile.lastOrderAt) ? order.created_at : profile.lastOrderAt;
       profile.purchaseHistory.push({
         id: order.id,
         total: Number(order.total),
@@ -1281,16 +1062,13 @@ export async function getCustomerProfiles(): Promise<CustomerProfile[]> {
         created_at: order.created_at,
         items: order.items,
       });
-
       customers.set(email, profile);
     }
 
     return [...customers.values()]
       .map((profile) => ({
         ...profile,
-        purchaseHistory: profile.purchaseHistory.sort(
-          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-        ),
+        purchaseHistory: profile.purchaseHistory.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()),
       }))
       .sort((a, b) => {
         const aTime = a.lastOrderAt ? new Date(a.lastOrderAt).getTime() : 0;
@@ -1301,66 +1079,23 @@ export async function getCustomerProfiles(): Promise<CustomerProfile[]> {
 }
 
 export async function getSiteSettings() {
-  return cached("settings:site", async () => {
-    await ensureStoreSchema();
-    const result = await query("SELECT value FROM site_settings WHERE key = 'site'");
-    const saved = (result.rows[0]?.value ?? {}) as Partial<SiteSettings>;
-
-    return {
-      store: { ...defaultSettings.store, ...saved.store },
-      contact: { ...defaultSettings.contact, ...saved.contact },
-      theme: { ...defaultSettings.theme, ...saved.theme },
-      home: { ...defaultSettings.home, ...saved.home },
-      catalog: { ...defaultSettings.catalog, ...saved.catalog },
-      reset: { ...defaultSettings.reset, ...saved.reset },
-    } as SiteSettings;
-  });
+  return cached("settings:site", async () => clone(state.siteSettings));
 }
 
 export async function updateSiteSettings(settings: SiteSettings) {
   await ensureStoreSchema();
-  await query(
-    `INSERT INTO site_settings (key, value, updated_at)
-     VALUES ('site', $1::jsonb, NOW())
-     ON CONFLICT (key)
-     DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-    [JSON.stringify(settings)]
-  );
-
+  state.siteSettings = clone(settings);
   invalidateStoreCache("settings");
 }
 
 export async function resetStorefrontDefaults() {
   await ensureStoreSchema();
-
-  await query("DELETE FROM banners");
-  await query("DELETE FROM categories");
-
-  for (const category of initialCategories) {
-    await query(
-      `INSERT INTO categories (name, slug, description, active)
-       VALUES ($1, $2, $3, TRUE)
-       ON CONFLICT (slug) DO UPDATE
-       SET name = EXCLUDED.name, description = EXCLUDED.description, active = TRUE`,
-      [category.name, category.slug, category.description]
-    );
-  }
-
-  for (const banner of initialBanners) {
-    await query(
-      `INSERT INTO banners (title, description, image_url, link, product_slug, active)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [
-        banner.title,
-        banner.description,
-        banner.image_url,
-        banner.link,
-        banner.product_slug,
-        banner.active,
-      ]
-    );
-  }
-
-  await updateSiteSettings(getDefaultSiteSettings());
+  state.products = clone(initialProducts);
+  state.banners = clone(initialBanners);
+  state.categories = clone(initialCategories);
+  state.coupons = clone(initialCoupons);
+  state.orders = clone(initialOrders);
+  state.users = [];
+  state.siteSettings = getDefaultSiteSettings();
   invalidateStoreCache();
 }

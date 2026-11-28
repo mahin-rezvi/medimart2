@@ -9,10 +9,11 @@ export function getDbClient() {
       throw new Error("DATABASE_URL is not set");
     }
 
-    pool = new Pool({
-      connectionString,
-      ssl: { rejectUnauthorized: false },
-    });
+    const url = new URL(connectionString);
+    if (url.hostname.endsWith(".neon.tech")) {
+      url.searchParams.set("sslmode", "verify-full");
+    }
+    pool = new Pool({ connectionString: url.toString() });
   }
 
   return pool;

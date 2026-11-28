@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { createOrder } from "@/lib/store";
 import { getCartState, saveCart } from "@/lib/cart";
+import { getCurrentUser } from "@/lib/auth";
 import { sendInvoiceEmail } from "@/lib/mail";
 
 export async function placeOrder(formData: FormData) {
@@ -22,24 +23,22 @@ export async function placeOrder(formData: FormData) {
   // Calculate shipping cost based on the method
   const shippingCost = shippingMethod === "inside_dhaka" ? 80 : 130;
   
-  // Calculate subtotal
-  const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  
-  // Calculate final total
-  const total = subtotal + shippingCost;
-
+  const user = await getCurrentUser();
   const order = await createOrder({
+    userId: user?.id,
     items: cart,
-    total,
     shippingName,
     shippingEmail,
     shippingAddress,
     shippingCost,
     shippingPhone,
-    paymentMethod: "COD", // Hardcoded based on UI selection for now
   });
 
-  await sendInvoiceEmail(order);
+  try {
+    await sendInvoiceEmail(order);
+  } catch {
+    console.error("Invoice email could not be sent for the saved order.");
+  }
 
   await saveCart([]);
   redirect(`/order-confirmed?orderId=${order.id}`);
